@@ -5,6 +5,7 @@
   python -m odkit inspect cities/soka.toml          元データの列名と先頭行を書き出す（AI の対応づけ用）
   python -m odkit build   cities/soka.toml [--offline]  標準形式に整えて output/ に書き出す
   python -m odkit status  cities/soka.toml          確認待ちの件数を表示
+  python -m odkit check   公開前.csv [--config cities/soka.toml]  公開前のデータの不備と直し方を一覧にする
 """
 
 from __future__ import annotations
@@ -128,13 +129,46 @@ def cmd_discover(city: str, slug: str | None) -> int:
     return 0
 
 
+def cmd_check(a) -> int:
+    from .check import Checker, summarize, write_issues
+    from .townmaster import TownMaster
+
+    target = Path(a.config)
+    if not target.exists():
+        raise SystemExit(f"ファイルがありません: {target}")
+    kw: dict = {}
+    if a.city_config:
+        cfg = load_config(Path(a.city_config))
+        p = Pipeline(cfg)
+        kw = {"version": cfg["standard_version"], "prefecture": p.pref, "city": p.name, "wards": p.wards,
+              "town_master": p.town_master}
+        if isinstance(cfg["city"].get("bbox"), list):
+            kw["bbox"] = cfg["city"]["bbox"]
+    if a.town_master:
+        kw["town_master"] = TownMaster.load([Path(x) for x in a.town_master])
+    ck = Checker(target, standard=a.standard, sheet=a.sheet, **kw)
+    issues = ck.run()
+    out = Path(a.out) if a.out else target.with_name(f"{target.stem}_確認結果.csv")
+    write_issues(out, issues)
+    print(summarize(ck, issues))
+    print(f"一覧: {out}")
+    return 1 if any(it["区分"] == "修正" for it in issues) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="odkit", description="自治体オープンデータを標準形式に整える")
-    ap.add_argument("command", choices=["discover", "fetch", "inspect", "build", "status"])
-    ap.add_argument("config", help="設定ファイル（discover のときは市町村名）")
+    ap.add_argument("command", choices=["discover", "fetch", "inspect", "build", "status", "check"])
+    ap.add_argument("config", help="設定ファイル（discover のときは市町村名、check のときは確かめるCSV／Excel）")
     ap.add_argument("--offline", action="store_true", help="住所検索をキャッシュだけで行う")
     ap.add_argument("--slug", help="discover：設定ファイル名などに使う英字名（例 kawaguchi）")
+    ap.add_argument("--standard", help="check：標準の種類（aed など。省くと列名から判定）")
+    ap.add_argument("--config", dest="city_config", help="check：市の設定ファイル（区・町字マスター・範囲を使う）")
+    ap.add_argument("--town-master", action="append", help="check：町字マスターのファイル（zip/csv。複数可）")
+    ap.add_argument("--sheet", help="check：Excel のシート名")
+    ap.add_argument("--out", help="check：一覧の書き出し先（省くと元のファイルの隣に「_確認結果.csv」）")
     a = ap.parse_args(argv)
+    if a.command == "check":
+        return cmd_check(a)
     if a.command == "discover":
         return cmd_discover(a.config, a.slug)
     cfg = load_config(Path(a.config))

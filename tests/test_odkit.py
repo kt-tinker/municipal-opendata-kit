@@ -1,6 +1,7 @@
 """python -m unittest discover tests"""
 
 import csv
+import io
 import json
 import shutil
 import unittest
@@ -310,6 +311,92 @@ class TestSaitamaStyle(unittest.TestCase):
         self.assertIn("災害種別_洪水：2F以上", ev["備考"])
         self.assertEqual((ev["所在地_町字"], ev["町字ID"]), ("西大宮1丁目", "0031001"))
         self.assertEqual(len(s["outside"]), 2)
+
+
+class TestCheck(unittest.TestCase):
+    """公開前の確認（odkit check）：値は書き換えず、問題と直し方を一覧にする。"""
+
+    def make_csv(self, tmp: Path) -> Path:
+        cols = json.loads((TESTS.parent / "standards" / "2026-08-01" / "aed.json").read_text("utf-8"))["columns"]
+        header = ["建物名等（方書）" if c == "建物名等(方書)" else c for c in cols if c != "高度の種別"] + ["独自メモ"]
+        with open(TESTS / "fixtures" / "kawaguchi" / "aed.csv", encoding="utf-8-sig") as f:
+            src = next(r for r in csv.DictReader(f) if r.get("緯度") and r.get("経度"))  # 座標は既存の資料から借りる
+        lat, lon = src["緯度"], src["経度"]
+        base = {"全国地方公共団体コード": "112038", "地方公共団体名": "埼玉県川口市", "所在地_都道府県": "埼玉県",
+                "所在地_市区町村": "川口市", "緯度": lat, "経度": lon}
+        rows = [
+            {**base, "ID": "A1", "名称": "正しい行", "所在地_連結表記": "埼玉県川口市芝1丁目2-3",
+             "所在地_町字": "芝1丁目", "所在地_番地以下": "2-3", "町字ID": "0039001"},
+            {**base, "ID": "A2", "名称": "崩れた行", "所在地_連結表記": "埼玉県川口市芝1丁目2-3",
+             "所在地_市区町村": "川口市芝1-2-3", "法人番号": "2.03E+12"},
+            {**base, "ID": "A1", "名称": "IDの重なり", "所在地_連結表記": "埼玉県川口市芝1丁目2-3",
+             "所在地_町字": "芝1丁目", "所在地_番地以下": "2-3", "町字ID": "39001", "緯度": lon, "経度": lat},
+            {**base, "ID": "A4", "名称": "町字なし", "所在地_連結表記": "埼玉県川口市芝下9丁目1",
+             "所在地_町字": "芝下9丁目", "所在地_番地以下": "1", "緯度": "", "経度": ""},
+            {**base, "ID": "A5", "名称": "2地点", "所在地_連結表記": "埼玉県川口市芝1丁目2-3",
+             "所在地_町字": "芝1丁目", "所在地_番地以下": "2-3", "緯度": f"{lat}、{lat}", "経度": f"{lon}、{lon}"},
+        ]
+        path = tmp / "aed_公開前.csv"
+        with open(path, "w", encoding="cp932", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            for r in rows:
+                w.writerow([r.get("建物名等(方書)" if c == "建物名等（方書）" else c, "") for c in header])
+        return path
+
+    def test_check(self):
+        import tempfile
+        from odkit.check import Checker
+        from odkit.townmaster import TownMaster
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.make_csv(Path(tmp))
+            before = path.read_bytes()
+            tm = TownMaster.load(TESTS / "fixtures" / "kawaguchi" / "mt_town_city112038_excerpt.csv")
+            ck = Checker(path, town_master=tm)
+            issues = ck.run()
+            self.assertEqual(path.read_bytes(), before)  # 元のファイルは書き換えない
+        self.assertEqual(ck.standard, "aed")
+        self.assertEqual((ck.pref, ck.city), ("埼玉県", "川口市"))  # 地方公共団体名から判定
+        got = {(it["行"], it["問題"]) for it in issues}
+        expect = {
+            ("", "文字コードがShift_JIS"),
+            (1, "項目名の全角・半角が標準と違う"),
+            (1, "標準の項目がない"),
+            (1, "標準にない項目"),
+            (3, "市区町村の欄に住所全体が入っている"),
+            (3, "法人番号が13桁でない（Excelの指数表記などで桁が失われている）"),
+            (2, "IDが重なっている（2行）"),
+            (4, "町字IDの先頭の0が落ちている（Excelで数値になった）"),
+            (4, "緯度と経度が入れ替わっている"),
+            (5, "町字が町字マスターにない"),
+            (5, "位置がない（地図やAPIの地図表示に載らない）"),
+            (6, "1つのセルに複数の地点が入っている"),
+        }
+        self.assertTrue(expect <= got, expect - got)
+        self.assertFalse([it for it in issues if it["行"] == 2 and it["問題"] != "IDが重なっている（2行）"])  # 正しい行
+
+    def test_kit_output_passes(self):
+        """キットで整えたデータは、修正の要るところがない。"""
+        from odkit.check import Checker
+        p = Pipeline(load_config(CONFIG), offline=True)
+        p.run()
+        for f in sorted(p.out.glob("*.csv")):
+            issues = Checker(f, prefecture=p.pref, city=p.name).run()
+            self.assertEqual([it for it in issues if it["区分"] == "修正"], [], f.name)
+
+    def test_cli(self):
+        import tempfile
+        from odkit.__main__ import main
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.make_csv(Path(tmp))
+            out = Path(tmp) / "result.csv"
+            from contextlib import redirect_stdout
+            with redirect_stdout(io.StringIO()):
+                code = main(["check", str(path), "--town-master",
+                             str(TESTS / "fixtures" / "kawaguchi" / "mt_town_city112038_excerpt.csv"), "--out", str(out)])
+            self.assertEqual(code, 1)
+            with open(out, encoding="utf-8-sig") as f:
+                self.assertEqual(next(csv.reader(f)), ["行", "ID", "項目", "値", "区分", "問題", "直し方"])
 
 
 if __name__ == "__main__":
