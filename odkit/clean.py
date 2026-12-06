@@ -6,6 +6,7 @@
 - 日付が Excel のシリアル値（「42599」）、時刻が 1日を1とした小数（「0.25」）
 - 番地の区切りが半角カナの長音（「6ｰ1」）や全角数字
 - 電話番号が「(048)970-7411」
+- 町字IDの先頭の0が落ちている（「0010003」が「10003」）→ 7桁に戻す
 
 川口市のデータで見つかったもの：
 - 日付が「2018/12/25」、時刻が「9:00」
@@ -87,6 +88,8 @@ def clean_row(r: dict, prefecture: str, city: str, wards: tuple = ()) -> list[tu
         for dup in (prefecture + city + city, prefecture + city + prefecture + city):
             if r["所在地_連結表記"].startswith(dup):
                 fix("所在地_連結表記", prefecture + city + r["所在地_連結表記"][len(dup):], "住所の市区町村名が重複していた")
+    if r.get("町字ID") and re.fullmatch(r"\d{1,6}", nfkc(r["町字ID"])):  # 町字IDは7桁（アドレス・ベース・レジストリ）
+        fix("町字ID", nfkc(r["町字ID"]).zfill(7), "町字IDの先頭の0が落ちていた（Excelで数値として保存された）")
     if r.get("法人番号") and not re.fullmatch(r"\d{13}", r["法人番号"]):
         fix("法人番号", "", "法人番号が13桁でない（Excelの指数表記などで桁が失われた）ため空欄に")
     for col in ("電話番号", "連絡先電話番号"):

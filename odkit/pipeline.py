@@ -255,6 +255,19 @@ class Pipeline:
                 r["所在地_全国地方公共団体コード"] = self.wards[ward]
         tm = self.town_master
         if r["所在地_町字"]:
+            if tm and "町字ID" in r and r["町字ID"]:  # 元データに町字IDがある（越谷市の公共施設など）
+                hit = tm.town_id(r["所在地_町字"], ward)
+                if hit and hit[1] == r["町字ID"] and hit[0] != nfkc(r["所在地_町字"]):
+                    fix("所在地_町字", hit[0], "町字の表記を町字マスターに合わせた（丁目の補完など）")
+                elif not hit:  # 「蒲生寿町4」のように番地の一部が町字の欄に入っている → 連結表記から分け直す
+                    again = tm.split(r["所在地_連結表記"], self.pref, self.name)
+                    if again and again["町字ID"]:
+                        why = "元データの町字が町字マスターになかったため、連結表記から分け直した"
+                        fix("所在地_町字", again["所在地_町字"], why)
+                        fix("所在地_番地以下", again["所在地_番地以下"], why)
+                        fix("町字ID", again["町字ID"], why)
+                # 町字と町字IDが別の町を指すもの（「赤山町2」に3丁目のID）は、どちらが正しいか決められないので直さない
+                return
             if tm and "町字ID" in r and not r["町字ID"]:
                 hit = tm.town_id(r["所在地_町字"], ward)
                 if hit:

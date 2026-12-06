@@ -46,6 +46,7 @@ HOW = {
     "市区町村の欄に住所全体が入っていた": "「{after}」にし、町字・番地は所在地_町字・所在地_番地以下へ",
     "Excelの日付シリアル値を日付に変換": "「{after}」にする。Excelで保存すると日付が数値になるので、列を文字列にする",
     "Excelの時刻（小数）をHH:MMに変換": "「{after}」にする。Excelで保存すると時刻が小数になるので、列を文字列にする",
+    "町字IDの先頭の0が落ちていた": "「{after}」にする。Excelで開くときは、この列を文字列として読み込む",
 }
 
 
@@ -62,6 +63,7 @@ PROBLEM = {
     "住所の市区町村名が重複していた": "住所の市区町村名が重なっている",
     "法人番号が13桁でない（Excelの指数表記などで桁が失われた）ため空欄に": "法人番号が13桁でない（Excelの指数表記などで桁が失われている）",
     "電話番号の表記を統一": "電話番号の書き方がそろっていない",
+    "町字IDの先頭の0が落ちていた（Excelで数値として保存された）": "町字IDの先頭の0が落ちている（Excelで数値になった）",
 }
 
 
@@ -256,6 +258,11 @@ class Checker:
         if not self.tm:
             return
         hit = self.tm.town_id(town, ward)
+        chome = self.chome_of(town, ward) if not hit else []
+        if chome:
+            self.add(line, rid, found["所在地_町字"], town, CHECK, "丁目が書かれていない（町字マスターでは丁目ごとに分かれている）",
+                     f"丁目まで書く（「{town}」は{chome[0]}〜{chome[-1]}丁目）。複数の丁目にまたがるならそのままでよい")
+            return
         if not hit:
             s = self.tm.split(joined, self.pref, self.city) if joined else None
             how = (f"町字マスターの「{s['所在地_町字']}」（町字ID {s['町字ID']}）にし、残りは番地以下へ"
@@ -269,12 +276,16 @@ class Checker:
             cur = r.get("町字ID", "")
             if not cur:
                 self.add(line, rid, found["町字ID"], "", CHECK, "町字IDが空", f"「{tid}」を入れる")
-            elif nfkc(cur) != tid and nfkc(cur).zfill(7) == tid:
-                self.add(line, rid, found["町字ID"], cur, FIX, "町字IDの先頭の0が落ちている（Excelで数値になった）",
-                         f"「{tid}」にする。Excelで開くときは、この列を文字列として読み込む")
-            elif nfkc(cur) != tid:
+            elif nfkc(cur).zfill(7) != tid:  # 0の欠落そのものは値の崩れとして別に出る
                 self.add(line, rid, found["町字ID"], cur, CHECK, "町字IDが町字と合わない",
                          f"町字と町字IDのどちらが正しいか確かめて合わせる（町字マスターでは「{official}」は{tid}）")
+
+    def chome_of(self, town: str, ward: str) -> list[int]:
+        """「大成町」のように、丁目に分かれた町を丁目なしで書いたとき、その丁目の番号。"""
+        from .townmaster import _key
+        part = self.tm.parts.get(ward)
+        entry = part and part.oaza.get(part.alias.get(_key(town), ""))
+        return sorted(entry["chome"]) if entry and not entry["id"] else []
 
     def check_coord(self, line, rid, r, found):
         if "緯度" not in found or "経度" not in found:

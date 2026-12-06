@@ -125,7 +125,7 @@ class TestClean(unittest.TestCase):
         from odkit.clean import clean_row
         r = {"文化財指定日": "42599", "開始時間": "0.25", "終了時間": "0.75", "所在地_市区町村": "越谷市野島32",
              "所在地_町字": "大沢３", "所在地_番地以下": "6ｰ1", "所在地_連結表記": "埼玉県越谷市大沢３－６－１",
-             "法人番号": "2.03E+12", "電話番号": "(048)970-7411"}
+             "法人番号": "2.03E+12", "電話番号": "(048)970-7411", "町字ID": "10003"}
         fixes = clean_row(r, "埼玉県", "越谷市")
         self.assertEqual(r["文化財指定日"], "2016-08-17")
         self.assertEqual((r["開始時間"], r["終了時間"]), ("06:00", "18:00"))
@@ -134,7 +134,8 @@ class TestClean(unittest.TestCase):
         self.assertEqual(r["所在地_連結表記"], "埼玉県越谷市大沢3-6-1")
         self.assertEqual(r["法人番号"], "")
         self.assertEqual(r["電話番号"], "048-970-7411")
-        self.assertEqual(len(fixes), 9)
+        self.assertEqual(r["町字ID"], "0010003")  # Excelで落ちた先頭の0を戻す
+        self.assertEqual(len(fixes), 10)
 
     def test_kawaguchi_style_values(self):
         from odkit.clean import clean_row
@@ -237,6 +238,34 @@ class TestPipeline(unittest.TestCase):
         self.assertNotIn("cultural_property:SOKA-CUL-002:address_split", ids)  # 「地内」は決まった形で分ける
         self.assertEqual(ids["aed:SOKA-AED-020:mismatch"]["waiting_for"], "human")
         self.assertEqual(s["review_applied"], 1)
+
+
+class TestTownIdFromSource(unittest.TestCase):
+    """元データに町字IDがある場合（越谷市の公共施設の形）。"""
+
+    def fill(self, town: str, joined: str, tid: str) -> tuple[dict, list[str]]:
+        p = Pipeline(load_config(TESTS / "cities/kawaguchi-test.toml"), offline=True)
+        r = {"所在地_町字": town, "所在地_番地以下": "", "所在地_連結表記": joined, "町字ID": tid,
+             "所在地_市区町村": "川口市", "建物名等(方書)": ""}
+        why = []
+        def fix(col, after, reason):
+            if r[col] != after:
+                why.append(reason)
+                r[col] = after
+        p.fill_address(r, "建物名等(方書)", "t", fix, [])
+        return r, why
+
+    def test_official_name(self):
+        r, why = self.fill("芝1", "埼玉県川口市芝1-2-3", "0039001")
+        self.assertEqual(r["所在地_町字"], "芝1丁目")
+
+    def test_resplit(self):
+        r, why = self.fill("並木元町3", "埼玉県川口市並木元町3-4", "0077000")
+        self.assertEqual((r["所在地_町字"], r["所在地_番地以下"], r["町字ID"]), ("並木元町", "3-4", "0077000"))
+
+    def test_mismatch_is_left(self):
+        r, why = self.fill("芝1", "埼玉県川口市芝1-2-3", "0045002")  # 町字と町字IDが別の町：どちらが正しいか決めない
+        self.assertEqual((r["所在地_町字"], r["町字ID"], why), ("芝1", "0045002", []))
 
 
 class TestKawaguchiStyle(unittest.TestCase):
